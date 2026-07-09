@@ -1,0 +1,592 @@
+---
+title: "DATA 624 Homework Batch #2: KJ 6.3 and KJ 7.2"
+author: "Andre Thomson/ Group 3"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  word_document:
+    toc: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 7,
+  fig.height = 5
+)
+
+# Please run this manually only if a package is missing. It is hidden in the report.
+# install.packages(c(
+#   "AppliedPredictiveModeling", "caret", "pls", "mlbench", "ggplot2",
+#   "earth", "kernlab", "nnet", "glmnet", "knitr"
+# ))
+
+library(AppliedPredictiveModeling)
+library(caret)
+library(pls)
+library(mlbench)
+library(ggplot2)
+library(earth)
+library(kernlab)
+library(nnet)
+library(glmnet)
+library(knitr)
+
+set.seed(624)
+```
+
+# KJ 6.3: Chemical Manufacturing Process
+
+## Problem summary
+
+This problem uses chemical manufacturing data for a pharmaceutical product. The goal is to predict product yield from raw-material measurements and manufacturing process measurements.
+
+The biological predictors can help check raw material quality before production. The process predictors matter because they may point to settings that can be changed in future runs. I treated this as both a prediction problem and a practical improvement problem.
+
+## Load and inspect the data
+
+```{r load-chemical-data}
+# The book uses data(chemicalManufacturing). Some R setups may expose the data
+# differently, so this code handles both common versions.
+suppressWarnings(try(data(chemicalManufacturing), silent = TRUE))
+
+if (exists("processPredictors") && exists("yield")) {
+  x <- processPredictors
+  y <- yield
+} else {
+  suppressWarnings(try(data(ChemicalManufacturingProcess), silent = TRUE))
+  x <- ChemicalManufacturingProcess[, setdiff(names(ChemicalManufacturingProcess), "Yield")]
+  y <- ChemicalManufacturingProcess$Yield
+}
+
+x <- as.data.frame(x)
+y <- as.numeric(y)
+
+cat("Rows:", nrow(x), "\n")
+cat("Predictors:", ncol(x), "\n")
+cat("Missing predictor cells:", sum(is.na(x)), "\n")
+summary(y)
+```
+
+The data contain `r nrow(x)` manufacturing runs and `r ncol(x)` predictors. There are `r sum(is.na(x))` missing predictor cells. I did not remove rows with missing values because the sample size is small. Instead, I handled missing values with median imputation during preprocessing.
+
+## Split the data
+
+```{r split-chemical-data}
+set.seed(624)
+train_index <- createDataPartition(y, p = 0.80, list = FALSE)
+
+x_train <- x[train_index, ]
+x_test  <- x[-train_index, ]
+
+y_train <- y[train_index]
+y_test  <- y[-train_index]
+
+cat("Training rows:", nrow(x_train), "\n")
+cat("Test rows:", nrow(x_test), "\n")
+```
+
+I used an 80/20 split. This keeps most of the data for training while still leaving a separate test set for checking performance on new data.
+
+## Train Chapter 6 models
+
+I first planned to use PLS because the data have many predictors and some predictors are likely correlated. To make the answer stronger, I also compared a few related Chapter 6 models: linear regression, PCR, PLS, and elastic net. The final choice is based on test-set RMSE.
+
+```{r train-chemical-models}
+set.seed(624)
+ctrl_63 <- trainControl(
+  method = "repeatedcv",
+  number = 10,
+  repeats = 5
+)
+
+# Linear regression
+set.seed(624)
+lm_model <- train(
+  x = x_train,
+  y = y_train,
+  method = "lm",
+  preProcess = c("medianImpute", "center", "scale"),
+  trControl = ctrl_63,
+  metric = "RMSE"
+)
+
+# Principal component regression
+set.seed(624)
+pcr_model <- train(
+  x = x_train,
+  y = y_train,
+  method = "pcr",
+  preProcess = c("medianImpute", "center", "scale"),
+  tuneLength = 20,
+  trControl = ctrl_63,
+  metric = "RMSE"
+)
+
+# Partial least squares
+set.seed(624)
+pls_model <- train(
+  x = x_train,
+  y = y_train,
+  method = "pls",
+  preProcess = c("medianImpute", "center", "scale"),
+  tuneLength = 20,
+  trControl = ctrl_63,
+  metric = "RMSE"
+)
+
+# Elastic net regression
+set.seed(624)
+glmnet_model <- train(
+  x = x_train,
+  y = y_train,
+  method = "glmnet",
+  preProcess = c("medianImpute", "center", "scale"),
+  tuneLength = 10,
+  trControl = ctrl_63,
+  metric = "RMSE"
+)
+
+models_63 <- list(
+  Linear_Regression = lm_model,
+  PCR = pcr_model,
+  PLS = pls_model,
+  Elastic_Net = glmnet_model
+)
+```
+
+## Resampled model comparison
+
+```{r chemical-resampled-comparison}
+format_tune_value <- function(value) {
+  numeric_value <- suppressWarnings(as.numeric(value))
+  if (!is.na(numeric_value)) {
+    return(formatC(numeric_value, digits = 3, format = "fg"))
+  }
+  as.character(value)
+}
+
+get_best_result <- function(model_name, model_object) {
+  best_row <- model_object$results[which.min(model_object$results$RMSE), ]
+  
+  if (ncol(model_object$bestTune) == 0) {
+    tuning_text <- "none"
+  } else {
+    tuning_values <- vapply(model_object$bestTune[1, ], format_tune_value, character(1))
+    tuning_text <- paste(
+      names(model_object$bestTune),
+      tuning_values,
+      sep = "=",
+      collapse = ", "
+    )
+  }
+  
+  data.frame(
+    Model = model_name,
+    CV_RMSE = best_row$RMSE,
+    CV_Rsquared = best_row$Rsquared,
+    Tuning = tuning_text,
+    row.names = NULL
+  )
+}
+
+cv_comp_63 <- do.call(
+  rbind,
+  Map(get_best_result, names(models_63), models_63)
+)
+cv_comp_63 <- cv_comp_63[order(cv_comp_63$CV_RMSE), ]
+
+cv_comp_63_print <- cv_comp_63
+cv_comp_63_print$Model <- gsub("_", " ", cv_comp_63_print$Model)
+cv_comp_63_print$Model <- gsub("Linear Regression", "Linear Reg.", cv_comp_63_print$Model)
+cv_comp_63_print$Model <- gsub("Elastic Net", "Elastic Net", cv_comp_63_print$Model)
+names(cv_comp_63_print) <- c("Model", "CV RMSE", "CV R-squared", "Best tuning")
+
+kable(cv_comp_63_print, digits = 3, align = "lrrl", row.names = FALSE)
+```
+
+The resampled results estimate how each model performed during repeated cross-validation. This is useful because it gives a more stable training estimate than a single split. I did not pick the final model from this table alone because the separate test set gives a cleaner check on new data.
+
+## Test set comparison
+
+```{r chemical-test-comparison}
+get_test_result <- function(model_name, model_object) {
+  pred <- predict(model_object, newdata = x_test)
+  perf <- postResample(pred = pred, obs = y_test)
+  
+  data.frame(
+    Model = model_name,
+    Test_RMSE = as.numeric(perf["RMSE"]),
+    Test_Rsquared = as.numeric(perf["Rsquared"]),
+    Test_MAE = as.numeric(perf["MAE"]),
+    row.names = NULL
+  )
+}
+
+test_comp_63 <- do.call(
+  rbind,
+  Map(get_test_result, names(models_63), models_63)
+)
+test_comp_63 <- test_comp_63[order(test_comp_63$Test_RMSE), ]
+
+test_comp_63_print <- test_comp_63
+test_comp_63_print$Model <- gsub("_", " ", test_comp_63_print$Model)
+test_comp_63_print$Model <- gsub("Linear Regression", "Linear Reg.", test_comp_63_print$Model)
+names(test_comp_63_print) <- c("Model", "Test RMSE", "Test R-squared", "Test MAE")
+
+kable(test_comp_63_print, digits = 3, align = "lrrr", row.names = FALSE)
+
+final_model_name_63 <- test_comp_63$Model[1]
+final_model_63 <- models_63[[final_model_name_63]]
+final_cv_63 <- cv_comp_63[cv_comp_63$Model == final_model_name_63, ]
+final_test_63 <- test_comp_63[test_comp_63$Model == final_model_name_63, ]
+elastic_test_63 <- test_comp_63[test_comp_63$Model == "Elastic_Net", ]
+```
+
+The best model on the test set was **`r gsub("_", " ", final_model_name_63)`**. Its test RMSE was `r round(final_test_63$Test_RMSE, 3)` and its test R-squared was `r round(final_test_63$Test_Rsquared, 3)`. I give the test result the most weight because it measures performance on data that were not used for training.
+
+Elastic Net was very close, with a test RMSE of `r round(elastic_test_63$Test_RMSE, 3)` and a test R-squared of `r round(elastic_test_63$Test_Rsquared, 3)`. I still chose **`r gsub("_", " ", final_model_name_63)`** because RMSE was my main error metric, and the goal is to reduce prediction error on new manufacturing runs. Elastic Net would still be a reasonable backup model because its test performance was close.
+
+The cross-validation RMSE for the final model was `r round(final_cv_63$CV_RMSE, 3)`. The test RMSE was `r round(final_test_63$Test_RMSE, 3)`. These values are close enough that the model does not look like it failed on new data.
+
+## Variable importance
+
+```{r chemical-variable-importance}
+imp_63 <- varImp(final_model_63)$importance
+imp_63_df <- data.frame(
+  Predictor = rownames(imp_63),
+  Overall = imp_63$Overall,
+  row.names = NULL
+)
+imp_63_df <- imp_63_df[order(imp_63_df$Overall, decreasing = TRUE), ]
+
+# The problem states that the first 12 predictors are biological/raw-material
+# predictors and the remaining 45 are process predictors.
+predictor_type <- data.frame(
+  Predictor = names(x),
+  Type = c(
+    rep("Biological/raw material", 12),
+    rep("Process", ncol(x) - 12)
+  )
+)
+
+top_predictors_63 <- merge(imp_63_df, predictor_type, by = "Predictor", all.x = TRUE)
+top_predictors_63 <- top_predictors_63[order(top_predictors_63$Overall, decreasing = TRUE), ]
+
+top10_type_count <- as.data.frame(table(head(top_predictors_63$Type, 10)))
+names(top10_type_count) <- c("Type", "Count")
+dominant_type_63 <- as.character(top10_type_count$Type[which.max(top10_type_count$Count)])
+top5_63 <- paste(head(top_predictors_63$Predictor, 5), collapse = ", ")
+
+top_predictors_print_63 <- head(top_predictors_63, 10)
+top_predictors_print_63$Predictor <- gsub("ManufacturingProcess", "MfgProcess", top_predictors_print_63$Predictor)
+top_predictors_print_63$Predictor <- gsub("BiologicalMaterial", "BioMaterial", top_predictors_print_63$Predictor)
+names(top_predictors_print_63) <- c("Predictor", "Importance", "Type")
+
+kable(top_predictors_print_63, digits = 3, align = "lrl", row.names = FALSE)
+plot(varImp(final_model_63), top = 20, main = paste("Top 20 Predictor Importance:", final_model_name_63))
+```
+
+The variable importance graph ranks the predictors by how much they helped the final model. A longer bar means the predictor had more influence in the model. The five most important predictors were **`r top5_63`**. Among the top 10 predictors, the dominant group was **`r dominant_type_63`**.
+
+This matters because process predictors may be adjustable in future manufacturing runs. Biological predictors are still useful, but they are mainly helpful for checking raw material quality before production starts. The graph also shows that the highest-ranked predictors are not evenly split. The process predictors are stronger at the top of the list, so they deserve the most attention when thinking about future yield improvement.
+
+## Relationship between top predictors and yield
+
+The next graphs show yield against the six strongest predictors from the final model. I am treating these as exploratory plots. They can show useful patterns, but they do not prove that changing one process setting will directly cause yield to increase.
+
+```{r chemical-plot-helper, include=FALSE}
+relationship_data <- data.frame(yield = y, x)
+
+plot_yield_predictor <- function(pred) {
+  ggplot(relationship_data, aes(x = .data[[pred]], y = yield)) +
+    geom_point() +
+    geom_smooth(method = "loess", se = FALSE) +
+    labs(
+      title = paste("Yield vs", pred),
+      x = pred,
+      y = "Yield"
+    )
+}
+```
+
+### ManufacturingProcess32
+
+```{r graph-manufacturingprocess32, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess32")
+```
+
+This graph shows yield rising as ManufacturingProcess32 increases, then leveling off near the higher range. I would read this as a possible threshold pattern. Higher values may help up to a point, but after that the added benefit looks smaller. This is useful because it points to a process setting that may deserve closer review.
+
+### ManufacturingProcess09
+
+```{r graph-manufacturingprocess09, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess09")
+```
+
+This is one of the clearest positive patterns. Higher ManufacturingProcess09 values are generally connected with higher yield. I would not call it proof of causation, but this is one of the first process variables I would review if the goal is to improve future yield.
+
+### ManufacturingProcess36
+
+```{r graph-manufacturingprocess36, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess36")
+```
+
+This graph shows a mostly negative pattern. As ManufacturingProcess36 increases, yield tends to move lower. The values also appear in a few vertical groups, so this may be a setting or measurement that only takes certain values. Either way, higher values do not look helpful for yield in this data.
+
+### ManufacturingProcess13
+
+```{r graph-manufacturingprocess13, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess13")
+```
+
+ManufacturingProcess13 also shows a mostly negative pattern. Yield is higher at the lower end of this predictor and drops as the value increases. The line is not perfectly straight, so the relationship may not be simple, but the overall direction is still useful for deciding what to study next.
+
+### ManufacturingProcess17
+
+```{r graph-manufacturingprocess17, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess17")
+```
+
+This graph looks negative and nonlinear. Yield drops at first, rises slightly in the middle, and then drops again at the high end. I would be careful not to overstate this plot, but it does suggest that high values of ManufacturingProcess17 may be a concern.
+
+### ManufacturingProcess06
+
+```{r graph-manufacturingprocess06, fig.height=4.8}
+plot_yield_predictor("ManufacturingProcess06")
+```
+
+ManufacturingProcess06 shows a positive pattern at the lower range, then the line flattens. This suggests that increasing the value may help when it is low, but the benefit may level off after a certain point. This kind of pattern is useful because it gives a practical direction without pretending the model proves the exact best setting.
+
+Overall, the graphs point to process variables that deserve more review. ManufacturingProcess09, ManufacturingProcess32, and ManufacturingProcess06 look more favorable. ManufacturingProcess36, ManufacturingProcess13, and ManufacturingProcess17 look more negative or nonlinear. I would use these results to decide what process settings to study first, not as final proof for changing production.
+
+## KJ 6.3 conclusion
+
+For KJ 6.3, the best model on the test set was **`r gsub("_", " ", final_model_name_63)`**. It had a test RMSE of `r round(final_test_63$Test_RMSE, 3)` and a test R-squared of `r round(final_test_63$Test_Rsquared, 3)`.
+
+I selected the model by RMSE because this is a prediction problem and RMSE measures the average size of prediction error in the same unit as yield. R-squared is still useful, and Elastic Net had a strong R-squared, so I would not ignore it. But based on the stated goal of predicting yield on new runs, RMSE is the cleaner deciding metric.
+
+The top predictors were mostly **`r dominant_type_63`** variables. That is useful because the process variables may point to changes that could improve future production runs. I would not claim causation from this model alone, but I would use these results to decide which process settings deserve more review.
+
+# KJ 7.2: Friedman Simulated Data
+
+## Problem summary
+
+This problem uses Friedman’s simulated nonlinear regression data. The true equation uses X1 through X5. Predictors X6 through X10 are noise variables. The goal is to tune several models, compare performance, and check whether MARS finds the informative predictors.
+
+## Simulate the training and test data
+
+```{r simulate-friedman-data}
+set.seed(200)
+trainingData <- mlbench.friedman1(200, sd = 1)
+trainingData$x <- data.frame(trainingData$x)
+
+testData <- mlbench.friedman1(5000, sd = 1)
+testData$x <- data.frame(testData$x)
+
+cat("Training rows:", nrow(trainingData$x), "\n")
+cat("Training predictors:", ncol(trainingData$x), "\n")
+cat("Test rows:", nrow(testData$x), "\n")
+summary(trainingData$y)
+```
+
+The training set has `r nrow(trainingData$x)` rows and `r ncol(trainingData$x)` predictors. The test set has `r nrow(testData$x)` rows. I used the large test set because it gives a more stable estimate of true prediction error.
+
+## Quick look at the data
+
+```{r friedman-feature-plot, fig.height=5}
+featurePlot(
+  x = trainingData$x,
+  y = trainingData$y,
+  plot = "scatter",
+  layout = c(5, 2)
+)
+```
+
+This graph is a quick visual check of the simulated predictors. Since the Friedman equation is nonlinear, I do not expect every useful predictor to show a clean straight-line pattern. Still, the plot helps separate useful predictors from noise.
+
+- **X1 and X2:** These predictors show some visible relationship with the response, but the pattern is not perfectly linear because the true equation uses them together inside a sine term.
+- **X3:** This predictor has a curved relationship with the response because the true equation uses a squared term for X3. A straight line would miss part of that pattern.
+- **X4 and X5:** These show clearer upward patterns because they enter the true equation more directly. Higher values tend to be connected with higher response values.
+- **X6 through X10:** These plots look more random. That makes sense because these variables are noise predictors in the simulation and should not explain much of the response.
+
+Overall, the graph supports the setup of the problem. X1 through X5 show more useful structure, while X6 through X10 mostly look like noise.
+
+## Train several models
+
+```{r train-friedman-models}
+set.seed(624)
+ctrl_72 <- trainControl(
+  method = "repeatedcv",
+  number = 10,
+  repeats = 3
+)
+
+# KNN
+set.seed(624)
+knn_model <- train(
+  x = trainingData$x,
+  y = trainingData$y,
+  method = "knn",
+  preProcess = c("center", "scale"),
+  tuneLength = 10,
+  trControl = ctrl_72,
+  metric = "RMSE"
+)
+
+# MARS
+mars_grid <- expand.grid(
+  degree = c(1, 2),
+  nprune = seq(2, 30, by = 2)
+)
+
+set.seed(624)
+mars_model <- train(
+  x = trainingData$x,
+  y = trainingData$y,
+  method = "earth",
+  tuneGrid = mars_grid,
+  trControl = ctrl_72,
+  metric = "RMSE"
+)
+
+# SVM with radial basis kernel
+set.seed(624)
+svm_model <- train(
+  x = trainingData$x,
+  y = trainingData$y,
+  method = "svmRadial",
+  preProcess = c("center", "scale"),
+  tuneLength = 10,
+  trControl = ctrl_72,
+  metric = "RMSE"
+)
+
+# Neural network
+nnet_grid <- expand.grid(
+  size = c(1, 3, 5, 7, 9),
+  decay = c(0, 0.001, 0.01, 0.1)
+)
+
+set.seed(624)
+nnet_model <- train(
+  x = trainingData$x,
+  y = trainingData$y,
+  method = "nnet",
+  preProcess = c("center", "scale"),
+  tuneGrid = nnet_grid,
+  trControl = ctrl_72,
+  metric = "RMSE",
+  linout = TRUE,
+  trace = FALSE,
+  maxit = 1000,
+  MaxNWts = 10000
+)
+
+models_72 <- list(
+  KNN = knn_model,
+  MARS = mars_model,
+  SVM_Radial = svm_model,
+  Neural_Network = nnet_model
+)
+```
+
+## Resampled model comparison
+
+```{r friedman-resampled-comparison}
+cv_comp_72 <- do.call(
+  rbind,
+  Map(get_best_result, names(models_72), models_72)
+)
+cv_comp_72 <- cv_comp_72[order(cv_comp_72$CV_RMSE), ]
+
+cv_comp_72_print <- cv_comp_72
+cv_comp_72_print$Model <- gsub("_", " ", cv_comp_72_print$Model)
+cv_comp_72_print$Model <- gsub("Neural Network", "Neural Net", cv_comp_72_print$Model)
+cv_comp_72_print$Model <- gsub("SVM Radial", "SVM Radial", cv_comp_72_print$Model)
+names(cv_comp_72_print) <- c("Model", "CV RMSE", "CV R-squared", "Best tuning")
+
+kable(cv_comp_72_print, digits = 3, align = "lrrl", row.names = FALSE)
+```
+
+The best model by cross-validation RMSE was **`r gsub("_", " ", cv_comp_72$Model[1])`**. This means it had the lowest estimated prediction error during resampling. The table shows the same pattern clearly: MARS has the smallest CV RMSE and the highest CV R-squared, so it is the strongest model before checking the large test set.
+
+## Test set comparison
+
+```{r friedman-test-comparison}
+get_test_result_72 <- function(model_name, model_object) {
+  pred <- predict(model_object, newdata = testData$x)
+  perf <- postResample(pred = pred, obs = testData$y)
+  
+  data.frame(
+    Model = model_name,
+    Test_RMSE = as.numeric(perf["RMSE"]),
+    Test_Rsquared = as.numeric(perf["Rsquared"]),
+    Test_MAE = as.numeric(perf["MAE"]),
+    row.names = NULL
+  )
+}
+
+test_comp_72 <- do.call(
+  rbind,
+  Map(get_test_result_72, names(models_72), models_72)
+)
+test_comp_72 <- test_comp_72[order(test_comp_72$Test_RMSE), ]
+
+test_comp_72_print <- test_comp_72
+test_comp_72_print$Model <- gsub("_", " ", test_comp_72_print$Model)
+test_comp_72_print$Model <- gsub("Neural Network", "Neural Net", test_comp_72_print$Model)
+names(test_comp_72_print) <- c("Model", "Test RMSE", "Test R-squared", "Test MAE")
+
+kable(test_comp_72_print, digits = 3, align = "lrrr", row.names = FALSE)
+
+best_test_model_72 <- test_comp_72$Model[1]
+best_test_rmse_72 <- test_comp_72$Test_RMSE[1]
+best_test_r2_72 <- test_comp_72$Test_Rsquared[1]
+```
+
+The best model on the large test set was **`r gsub("_", " ", best_test_model_72)`**. Its test RMSE was `r round(best_test_rmse_72, 3)` and its test R-squared was `r round(best_test_r2_72, 3)`.
+
+I give more weight to the test set ranking because the test set has 5,000 observations. That gives a cleaner estimate of how the models perform on new data. The test table also confirms the resampling table because MARS is still the best model after moving from training resampling to the large test set.
+
+## MARS variable selection
+
+```{r mars-variable-selection}
+mars_importance <- evimp(mars_model$finalModel)
+mars_importance
+
+mars_terms <- rownames(mars_importance)
+mars_vars_used <- unique(unlist(regmatches(mars_terms, gregexpr("X[0-9]+", mars_terms))))
+mars_vars_used <- mars_vars_used[!is.na(mars_vars_used)]
+
+informative_vars <- paste0("X", 1:5)
+noise_vars <- paste0("X", 6:10)
+
+selected_informative <- intersect(informative_vars, mars_vars_used)
+selected_noise <- intersect(noise_vars, mars_vars_used)
+
+selected_informative_text <- paste(selected_informative, collapse = ", ")
+selected_noise_text <- ifelse(length(selected_noise) == 0, "none", paste(selected_noise, collapse = ", "))
+
+selected_informative
+selected_noise
+```
+
+MARS selected the following informative predictors: **`r selected_informative_text`**.
+
+MARS selected the following noise predictors: **`r selected_noise_text`**.
+
+The variable selection output is important because this is simulated data and we know the correct answer. The true signal comes from X1 through X5. MARS selected those variables and avoided X6 through X10, so the model is not just predicting well; it is also identifying the right predictors. If MARS selected noise variables, that would not automatically ruin the model, but it would be a warning that the model may be picking up random patterns from the training data.
+
+## KJ 7.2 conclusion
+
+For this simulated nonlinear problem, the best model by test RMSE was **`r best_test_model_72`**. Its test RMSE was `r round(best_test_rmse_72, 3)` and its test R-squared was `r round(best_test_r2_72, 3)`.
+
+MARS also did a good job with variable selection. It selected `r length(selected_informative)` of the five true informative predictors and `r length(selected_noise)` noise predictors. Overall, I would choose the model with the lowest test error, but I would also check whether the selected predictors make sense.
+
+# Session information
+
+```{r session-info}
+sessionInfo()
+```

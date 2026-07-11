@@ -1,0 +1,9 @@
+DATA 624 Project 2 — Predicting Beverage pH
+
+Group 3 project package for DATA 624 Predictive Analytics. This project uses beverage manufacturing production data to predict pH, compare regression and machine learning models, and identify the strongest process drivers of pH.
+
+The final workflow uses Python for data cleaning and R Markdown for the main modeling report. Random Forest was selected as the final model because it gave the best cross-validated performance, with Mnf Flow identified as the strongest predictor. The package includes the professor-ready Word report, final pH prediction file, R Markdown workflow, Python support scripts, clean CSV files, and audit notes.
+
+Main submission files:
+- DATA624_Group3_Project2.docx
+- StudentEvaluation-PH-Predictions.xlsx

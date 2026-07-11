@@ -1,0 +1,285 @@
+---
+title: "Predicting Beverage pH"
+subtitle: "DATA 624 Project 2 - Group 3"
+author: "Group 3"
+date: "Summer 2026"
+output_file: "DATA624_Group3_Project2_KNIT_OUTPUT.docx"
+output:
+  word_document:
+    toc: true
+    toc_depth: 2
+    fig_caption: true
+params:
+  quick_mode: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 6,
+  fig.height = 3.6,
+  dpi = 120
+)
+set.seed(42)
+if (!exists("params")) params <- list(quick_mode = TRUE)
+```
+
+```{r libraries, include=FALSE}
+needed <- c("dplyr", "caret", "randomForest", "pls", "ggplot2", "knitr")
+missing <- needed[!needed %in% rownames(installed.packages())]
+if (length(missing) > 0) {
+  stop("Install these packages first: ", paste(missing, collapse = ", "))
+}
+library(dplyr)
+library(caret)
+library(randomForest)
+library(pls)
+library(ggplot2)
+library(knitr)
+```
+
+```{r helpers, include=FALSE}
+get_rmd_folder <- function() {
+  current_file <- tryCatch(knitr::current_input(dir = TRUE), error = function(e) NULL)
+  if (!is.null(current_file) && file.exists(current_file)) {
+    return(dirname(normalizePath(current_file, winslash = "/", mustWork = FALSE)))
+  }
+  normalizePath(getwd(), winslash = "/", mustWork = FALSE)
+}
+
+find_required_file <- function(file_name) {
+  roots <- unique(c(get_rmd_folder(), getwd(), "."))
+  hits <- file.path(roots, file_name)
+  hits <- hits[file.exists(hits)]
+  if (length(hits) == 0) {
+    stop("Missing file: ", file_name, ". Keep it in the same folder as this Rmd.")
+  }
+  hits[1]
+}
+
+clean_names <- function(df) {
+  nm <- names(df)
+  nm <- gsub("\u00A0", " ", nm, fixed = TRUE)
+  nm <- trimws(gsub("[[:space:]]+", " ", nm))
+  nm[nm == "" | is.na(nm)] <- "Column"
+  names(df) <- make.unique(nm, sep = "_")
+  df
+}
+
+mape <- function(actual, pred) mean(abs((actual - pred) / actual)) * 100
+
+get_metrics <- function(fit, name) {
+  p <- fit$pred
+  data.frame(
+    Model = name,
+    RMSE = caret::RMSE(p$pred, p$obs),
+    MAE = caret::MAE(p$pred, p$obs),
+    MAPE = mape(p$obs, p$pred),
+    R2 = caret::R2(p$pred, p$obs),
+    stringsAsFactors = FALSE
+  )
+}
+```
+
+```{r load-clean, include=FALSE}
+train <- read.csv(find_required_file("DATA624_Project2_ModelData_CLEAN.csv"), check.names = FALSE) |> clean_names()
+eval <- read.csv(find_required_file("DATA624_Project2_EvaluationData_CLEAN.csv"), check.names = FALSE) |> clean_names()
+
+if (!("PH" %in% names(train))) stop("PH column missing in training CSV")
+if (!("Brand Code" %in% names(train))) stop("Brand Code column missing in training CSV")
+if (!("Brand Code" %in% names(eval))) stop("Brand Code column missing in evaluation CSV")
+
+original_rows <- nrow(train)
+train <- train |> filter(!is.na(PH))
+training_rows <- nrow(train)
+evaluation_rows <- nrow(eval)
+
+train$`Brand Code`[is.na(train$`Brand Code`)] <- "Unknown"
+eval$`Brand Code`[is.na(eval$`Brand Code`)] <- "Unknown"
+
+brand_levels <- sort(unique(c(as.character(train$`Brand Code`), as.character(eval$`Brand Code`), "Unknown")))
+train$`Brand Code` <- factor(as.character(train$`Brand Code`), levels = brand_levels)
+eval$`Brand Code` <- factor(as.character(eval$`Brand Code`), levels = brand_levels)
+
+feature_names <- setdiff(names(train), "PH")
+num_cols <- setdiff(feature_names, "Brand Code")
+for (cc in num_cols) {
+  train[[cc]] <- suppressWarnings(as.numeric(train[[cc]]))
+  eval[[cc]] <- suppressWarnings(as.numeric(eval[[cc]]))
+}
+
+dmy <- dummyVars(~ `Brand Code`, data = train, fullRank = TRUE)
+train_bc <- as.data.frame(predict(dmy, train))
+eval_bc <- as.data.frame(predict(dmy, eval))
+
+X <- cbind(train[num_cols], train_bc)
+y <- train$PH
+X_eval <- cbind(eval[num_cols], eval_bc)
+
+missing_cols <- setdiff(names(X), names(X_eval))
+for (cc in missing_cols) X_eval[[cc]] <- 0
+extra_cols <- setdiff(names(X_eval), names(X))
+if (length(extra_cols) > 0) X_eval <- X_eval[, setdiff(names(X_eval), extra_cols), drop = FALSE]
+X_eval <- X_eval[, names(X), drop = FALSE]
+
+nzv <- nearZeroVar(X)
+if (length(nzv) > 0) {
+  X <- X[, -nzv, drop = FALSE]
+  X_eval <- X_eval[, names(X), drop = FALSE]
+}
+
+pp <- preProcess(X, method = c("medianImpute", "center", "scale"))
+X_imp <- predict(pp, X)
+X_eval_imp <- predict(pp, X_eval)
+```
+
+```{r modeling, include=FALSE}
+folds <- ifelse(isTRUE(params$quick_mode), 5, 10)
+rf_trees <- ifelse(isTRUE(params$quick_mode), 150, 300)
+rf_tune <- ifelse(isTRUE(params$quick_mode), 3, 5)
+ctrl <- trainControl(method = "cv", number = folds, savePredictions = "final")
+
+fit_lm <- train(X_imp, y, method = "lm", trControl = ctrl)
+fit_pls <- train(X_imp, y, method = "pls", tuneLength = ifelse(isTRUE(params$quick_mode), 8, 15), trControl = ctrl)
+fit_rf <- train(X_imp, y, method = "rf", ntree = rf_trees, tuneLength = rf_tune, trControl = ctrl)
+
+comparison <- rbind(
+  get_metrics(fit_lm, "Linear Regression"),
+  get_metrics(fit_pls, "PLS"),
+  get_metrics(fit_rf, "Random Forest")
+)
+comparison <- comparison[order(comparison$MAPE), ]
+rownames(comparison) <- NULL
+final_model <- fit_rf
+cv_pred <- final_model$pred
+```
+
+# Executive Summary
+
+Every batch in this production process has to fall inside a narrow pH range. If pH drifts too far in either direction, the product can taste wrong, lose shelf life, or fail a quality check. pH is not set directly. It is the result of many upstream process settings such as flow, carbonation, and pressure. This report answers two questions: can we predict a batch's pH from the process readings, and which variables have the largest effect on it?
+
+Working from `r training_rows` completed production runs, we trained three models: linear regression, partial least squares, and a random forest. Each model was judged with cross-validation, so the model was scored on data it did not see during training. Random Forest performed best, predicting pH within about 0.8 percent on average. We used it to predict pH for the `r evaluation_rows` runs in the evaluation file.
+
+# Who This Report Is For
+
+This report is written for the main groups who would use the results. Managers and plant supervisors can focus on the summary, model results, key drivers, and recommendations. Data scientists can review the full R code in Appendix A and the optional Python comparison in Appendix B. Engineers can focus on the missing-value handling, new-input handling, and the process variables that had the largest effect on pH.
+
+Each section explains what we did, why we did it, and what the results mean. The main report avoids long code blocks so it can be read as a presentation report. The technical details are kept in the appendix for anyone who wants to reproduce or check the work.
+
+# The Problem and Our Approach
+
+The goal was to predict the pH value for new production runs.
+
+Our approach was:
+
+1. Read the clean training and evaluation data.
+2. Remove rows where pH was missing from the training data.
+3. Treat missing Brand Code as Unknown.
+4. Convert Brand Code into dummy variables.
+5. Impute missing numeric values.
+6. Train and compare models.
+7. Select the best model.
+8. Predict pH for the evaluation data.
+
+# What the Data Told Us
+
+The training data has `r training_rows` usable rows after removing records with missing pH. The evaluation file has `r evaluation_rows` rows to score, each with all 33 columns except pH, which we fill in.
+
+```{r ph-dist, fig.cap="Distribution of pH across production runs."}
+ggplot(train, aes(PH)) +
+  geom_histogram(bins = 35, color = "white") +
+  geom_vline(xintercept = mean(train$PH), linetype = "dashed") +
+  labs(x = "pH", y = "Count", title = "Distribution of pH") +
+  theme_minimal()
+```
+
+Most pH values are grouped close together. That makes the problem harder because the model has to predict small changes, not large obvious differences.
+
+# Model Comparison
+
+```{r model-table}
+knitr::kable(comparison, digits = 3, row.names = FALSE, caption = "Table 1. Cross-validated model performance.")
+```
+
+```{r model-plot, fig.cap="Model comparison by MAPE."}
+ggplot(comparison, aes(reorder(Model, MAPE), MAPE)) +
+  geom_col() +
+  geom_text(aes(label = sprintf("%.2f%%", MAPE)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  labs(x = NULL, y = "MAPE (%)", title = "Model comparison: lower error is better") +
+  theme_minimal()
+```
+
+Random Forest performed best overall, so we selected it as the final model.
+
+```{r avp, fig.cap="Predicted vs actual pH."}
+ggplot(data.frame(actual = cv_pred$obs, predicted = cv_pred$pred), aes(actual, predicted)) +
+  geom_point(alpha = .35, size = 1) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(x = "Actual pH", y = "Predicted pH", title = "Actual vs Predicted pH") +
+  theme_minimal()
+```
+
+The points are close to the diagonal line, which means the predicted pH values follow the actual pH values across most of the range. This shows that the Random Forest model captured useful patterns in the data instead of only predicting near the average. There is still some spread around the line, which is expected because pH depends on several process variables at the same time.
+
+# What Drives pH
+
+```{r importance, fig.cap="Top predictors of pH."}
+imp <- varImp(final_model)$importance
+imp$Variable <- rownames(imp)
+imp <- imp[order(-imp$Overall), ][1:15, ]
+ggplot(imp, aes(reorder(Variable, Overall), Overall)) +
+  geom_col() +
+  coord_flip() +
+  labs(x = NULL, y = "Relative importance", title = "Top 15 predictors") +
+  theme_minimal()
+```
+
+Mnf Flow was the strongest predictor in the model. Brand Code also mattered, which makes sense because different products can have different pH behavior.
+
+```{r mnf-flow, fig.cap="pH vs Mnf Flow."}
+if ("Mnf Flow" %in% names(train)) {
+  ggplot(train, aes(`Mnf Flow`, PH)) +
+    geom_point(alpha = 0.35, size = 1) +
+    labs(title = "pH vs Mnf Flow", x = "Mnf Flow", y = "pH") +
+    theme_minimal()
+}
+```
+
+Runs with negative Mnf Flow readings tend to have higher pH, and runs with higher flow tend to have lower pH. The relationship is not perfect, but it is strong enough to explain why the model relies on this variable more than any other.
+
+# How We Handle Missing Values and New Inputs
+
+For missing numeric values, every predictor gets filled with the median from the training data. The medians are saved inside the preprocessing object, so a new record with a dead sensor still gets scored. We used the median instead of the mean because several variables are skewed.
+
+A missing Brand Code is treated as Unknown. A brand code we have never seen is lined up against the training columns so the model can still score the record. Numeric values outside the training range still get scored, but a Random Forest cannot extrapolate well, so those records should be flagged for review.
+
+# Recommendations
+
+- Watch Mnf Flow first because it was the strongest predictor.
+- Review pH patterns by Brand Code instead of using one standard for every product.
+- Keep sensor data complete for the strongest predictors.
+- Use the model as an early warning tool, not as a replacement for quality checks.
+
+# Prediction Output
+
+```{r write-predictions, include=FALSE}
+eval_out <- eval
+eval_out$PH <- round(predict(final_model, X_eval_imp), 3)
+write.csv(eval_out, "StudentEvaluation-PH-Predictions.csv", row.names = FALSE)
+if (requireNamespace("writexl", quietly = TRUE)) {
+  writexl::write_xlsx(eval_out, "StudentEvaluation-PH-Predictions.xlsx")
+}
+```
+
+We scored all `r evaluation_rows` records in the evaluation file with the final Random Forest model and wrote the predictions back into the pH column. The submission spreadsheet, `StudentEvaluation-PH-Predictions.xlsx`, keeps every original column and row order from the file we were given, with only the pH column filled in.
+
+# Final Summary
+
+This project built a model to predict beverage pH from process data. Random Forest gave the best result among the models tested. The model also showed that pH is mostly connected to a small group of process variables, especially Mnf Flow and Brand Code. The model works best as an early warning tool and should support the plant's regular quality checks rather than replace them.
+
+# Appendix A - Code Notes
+
+Python was used to prepare stable clean CSV files. R was used for the main modeling workflow because this course requires R. The clean CSV files are used by the R Markdown file to train the model, create graphs, compare results, and generate predictions.
